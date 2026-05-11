@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Particle Morphing</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; }
+        #overlay { position: absolute; top: 20px; left: 20px; color: white; pointer-events: none; z-index: 10; }
+        #status { font-size: 0.8em; color: #0af; margin-top: 5px; }
+        canvas { display: block; }
+        video { display: none; }
+    </style>
+</head>
+<body>
+    <div id="overlay">
+        <h2>Gesture Particles</h2>
+        <div>• <b>Palm Open:</b> Cycle Shapes (Sphere → Heart → Saturn → Flower)</div>
+        <div>• <b>Pinch:</b> Trigger Fireworks Explosion</div>
+        <div id="status">Initializing AI Models...</div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+
+    <script>
+        const PARTICLE_COUNT = 8000;
+        let targetShapeIndex = 0; // 0: Sphere, 1: Heart, 2: Saturn, 3: Flower, 4: Fireworks
+        let lastSwitchTime = 0;
+        let explosionTime = 0;
+
+        /** 1. THREE.JS SETUP **/
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+        camera.position.z = 8;
+
+        /** 2. GEOMETRY & MATH TEMPLATES **/
+        const geometry = new THREE.BufferGeometry();
+        const posSphere = new Float32Array(PARTICLE_COUNT * 3);
+        const posHeart = new Float32Array(PARTICLE_COUNT * 3);
+        const posSaturn = new Float32Array(PARTICLE_COUNT * 3);
+        const posFlower = new Float32Array(PARTICLE_COUNT * 3);
+        const velocities = new Float32Array(PARTICLE_COUNT * 3);
+
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+
+            // SPHERE
+            const u = Math.random(), v = Math.random();
+            const theta = 2 * Math.PI * u, phi = Math.acos(2 * v - 1);
+            posSphere[i3] = 3 * Math.sin(phi) * Math.cos(theta);
+            posSphere[i3+1] = 3 * Math.sin(phi) * Math.sin(theta);
+            posSphere[i3+2] = 3 * Math.cos(phi);
+
+            // HEART
+            const t = Math.random() * Math.PI * 2;
+            posHeart[i3] = (16 * Math.pow(Math.sin(t), 3)) / 5;
+            posHeart[i3+1] = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) / 5;
+            posHeart[i3+2] = (Math.random() - 0.5) * 1.5;
+
+            // SATURN
+            if (i < PARTICLE_COUNT * 0.5) {
+                const sU = Math.random(), sV = Math.random();
+                const sTheta = 2 * Math.PI * sU, sPhi = Math.acos(2 * sV - 1);
+                posSaturn[i3] = 2 * Math.sin(sPhi) * Math.cos(sTheta);
+                posSaturn[i3+1] = 2 * Math.sin(sPhi) * Math.sin(sTheta);
+                posSaturn[i3+2] = 2 * Math.cos(sPhi);
+            } else {
+                const rTheta = Math.random() * Math.PI * 2;
+                const radius = 3.5 + Math.random() * 1.5;
+                posSaturn[i3] = Math.cos(rTheta) * radius;
+                posSaturn[i3+1] = Math.sin(rTheta) * radius * 0.2;
+                posSaturn[i3+2] = Math.sin(rTheta) * radius;
+            }
+
+            // FLOWER
+            const fT = (i / PARTICLE_COUNT) * Math.PI * 2;
+            const r = 4 * Math.cos(5 * fT); // 5 petals
+            posFlower[i3] = r * Math.cos(fT);
+            posFlower[i3+1] = r * Math.sin(fT);
+            posFlower[i3+2] = (Math.random() - 0.5);
+
+            // FIREWORKS VELOCITY
+            const vTheta = Math.random() * Math.PI * 2;
+            const vPhi = Math.acos(2 * Math.random() - 1);
+            const speed = 2.0 + Math.random() * 3.0;
+            velocities[i3] = Math.sin(vPhi) * Math.cos(vTheta) * speed;
+            velocities[i3+1] = Math.sin(vPhi) * Math.sin(vTheta) * speed;
+            velocities[i3+2] = Math.cos(vPhi) * speed;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(posSphere, 3));
+        geometry.setAttribute('posHeart', new THREE.BufferAttribute(posHeart, 3));
+        geometry.setAttribute('posSaturn', new THREE.BufferAttribute(posSaturn, 3));
+        geometry.setAttribute('posFlower', new THREE.BufferAttribute(posFlower, 3));
+        geometry.setAttribute('velocity', new THREE.BufferAttribute(velocities, 3));
+
+        /** 3. THE MORPH SHADER **/
+        const material = new THREE.ShaderMaterial({
+            uniforms: {
+                uTime: { value: 0 },
+                uShapeIndex: { value: 0.0 },
+                uHandPos: { value: new THREE.Vector3(0,0,0) },
+                uExplodeTime: { value: 0.0 }
+            },
+            vertexShader: `
+                uniform float uShapeIndex;
+                uniform float uExplodeTime;
+                uniform vec3 uHandPos;
+                attribute vec3 posHeart, posSaturn, posFlower, velocity;
+                varying vec3 vColor;
+                varying float vAlpha;
+
+                void main() {
+                    vec3 p0 = position;  // Sphere
+                    vec3 p1 = posHeart;  // Heart
+                    vec3 p2 = posSaturn; // Saturn
+                    vec3 p3 = posFlower; // Flower
+                    
+                    vec3 target;
+                    // Morphing sequence logic
+                    if(uShapeIndex < 1.0) target = mix(p0, p1, fract(uShapeIndex));
+                    else if(uShapeIndex < 2.0) target = mix(p1, p2, fract(uShapeIndex));
+                    else if(uShapeIndex < 3.0) target = mix(p2, p3, fract(uShapeIndex));
+                    else target = mix(p3, p0, fract(uShapeIndex));
+
+                    // Fireworks logic (Triggered at Index 4)
+                    if(uShapeIndex >= 4.0) {
+                        target = uHandPos + (velocity * uExplodeTime);
+                        target.y -= uExplodeTime * uExplodeTime * 0.5; // Gravity
+                    }
+
+                    vColor = mix(vec3(0.0, 0.8, 1.0), vec3(1.0, 0.1, 0.5), mod(uShapeIndex, 1.0));
+                    vAlpha = (uShapeIndex >= 4.0) ? (1.5 - uExplodeTime) : 1.0;
+
+                    vec4 mvPosition = modelViewMatrix * vec4(target, 1.0);
+                    gl_PointSize = 6.0 * (1.0 / -mvPosition.z);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                varying float vAlpha;
+                void main() {
+                    if (length(gl_PointCoord - vec2(0.5)) > 0.5) discard;
+                    gl_FragColor = vec4(vColor, vAlpha);
+                }
+            `,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const points = new THREE.Points(geometry, material);
+        scene.add(points);
+
+        /** 4. AI GESTURE TRACKING (MEDIAPIPE) **/
+        const videoElement = document.createElement('video');
+        const hands = new Hands({locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`});
+        
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.7 });
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks[0]) {
+                const hand = results.multiHandLandmarks[0];
+                
+                // Map hand to 3D Space
+                const x = (hand[8].x - 0.5) * -15;
+                const y = (hand[8].y - 0.5) * -15;
+                material.uniforms.uHandPos.value.set(x, y, 0);
+
+                // GESTURE 1: PINCH (Fireworks)
+                const dist = Math.hypot(hand[8].x - hand[4].x, hand[8].y - hand[4].y);
+                if (dist < 0.05 && targetShapeIndex !== 4) {
+                    targetShapeIndex = 4;
+                    explosionTime = 0;
+                }
+
+                // GESTURE 2: OPEN PALM (Switch Shape)
+                const isPalmOpen = hand[8].y < hand[6].y && hand[12].y < hand[10].y && hand[16].y < hand[14].y;
+                if (isPalmOpen && targetShapeIndex < 4 && Date.now() - lastSwitchTime > 1500) {
+                    targetShapeIndex = (targetShapeIndex + 1) % 4;
+                    lastSwitchTime = Date.now();
+                }
+            }
+        });
+
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        cameraFeed.start();
+        document.getElementById('status').innerText = "AI Tracking Live: Show your palm!";
+
+        /** 5. ANIMATION LOOP **/
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            // Handle Morphing Animation
+            if (targetShapeIndex === 4) {
+                explosionTime += 0.025;
+                material.uniforms.uExplodeTime.value = explosionTime;
+                material.uniforms.uShapeIndex.value = 4.0;
+                if (explosionTime > 1.5) targetShapeIndex = 0; // Reset after boom
+            } else {
+                material.uniforms.uShapeIndex.value = THREE.MathUtils.lerp(
+                    material.uniforms.uShapeIndex.value, targetShapeIndex, 0.05
+                );
+            }
+
+            points.rotation.y += 0.003;
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

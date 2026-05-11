@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gesture Particle System</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: sans-serif; }
+        #info { position: absolute; top: 20px; left: 20px; color: white; pointer-events: none; }
+        canvas { display: block; }
+        video { display: none; } /* Hide the raw webcam feed */
+    </style>
+</head>
+<body>
+    <div id="info">
+        <h2>Hand Gesture Particles</h2>
+        <p>Pinch: Expand | Open Palm: Switch Shape</p>
+        <div id="status">Loading AI Models...</div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+
+    <script>
+        /** * 1. SETUP THREE.JS SCENE 
+         **/
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+        camera.position.z = 5;
+
+        const PARTICLE_COUNT = 5000;
+        const geometry = new THREE.BufferGeometry();
+        
+        // Define Position Arrays
+        const posCurrent = new Float32Array(PARTICLE_COUNT * 3);
+        const posHeart = new Float32Array(PARTICLE_COUNT * 3);
+        const posSphere = new Float32Array(PARTICLE_COUNT * 3);
+
+        // Populate Shape Templates
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            const i3 = i * 3;
+            
+            // Sphere Shape
+            const u = Math.random();
+            const v = Math.random();
+            const theta = 2 * Math.PI * u;
+            const phi = Math.acos(2 * v - 1);
+            posSphere[i3] = 2 * Math.sin(phi) * Math.cos(theta);
+            posSphere[i3+1] = 2 * Math.sin(phi) * Math.sin(theta);
+            posSphere[i3+2] = 2 * Math.cos(phi);
+
+            // Heart Shape (Parametric)
+            const t = Math.random() * Math.PI * 2;
+            posHeart[i3] = (16 * Math.pow(Math.sin(t), 3)) / 10;
+            posHeart[i3+1] = (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t)) / 10;
+            posHeart[i3+2] = (Math.random() - 0.5) * 0.5;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(posSphere, 3));
+        geometry.setAttribute('targetPos', new THREE.BufferAttribute(posHeart, 3));
+
+        /** * 2. CUSTOM SHADER MATERIAL 
+         **/
+        const material = new THREE.ShaderMaterial({
+            uniforms: {
+                uTime: { value: 0 },
+                uMorph: { value: 0 }, // 0 = Sphere, 1 = Heart
+                uHandPos: { value: new THREE.Vector3(0,0,0) },
+                uExpand: { value: 0.0 }
+            },
+            vertexShader: `
+                uniform float uTime;
+                uniform float uMorph;
+                uniform float uExpand;
+                uniform vec3 uHandPos;
+                attribute vec3 targetPos;
+                varying vec3 vColor;
+
+                void main() {
+                    vec3 origin = mix(position, targetPos, uMorph);
+                    
+                    // Interaction: Expand away from hand
+                    float dist = distance(origin, uHandPos);
+                    vec3 dir = normalize(origin - uHandPos);
+                    vec3 modifiedPos = origin + (dir * uExpand * (1.0 / (dist + 0.5)));
+
+                    vColor = mix(vec3(0.1, 0.5, 1.0), vec3(1.0, 0.2, 0.5), uMorph);
+                    
+                    vec4 mvPosition = modelViewMatrix * vec4(modifiedPos, 1.0);
+                    gl_PointSize = 3.0 * (1.0 / -mvPosition.z);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                void main() {
+                    if (length(gl_PointCoord - vec2(0.5)) > 0.5) discard;
+                    gl_FragColor = vec4(vColor, 1.0);
+                }
+            `,
+            transparent: true
+        });
+
+        const points = new THREE.Points(geometry, material);
+        scene.add(points);
+
+        /** * 3. MEDIAPIPE GESTURE TRACKING 
+         **/
+        const videoElement = document.createElement('video');
+        let currentShape = 0; // Toggle 0 or 1
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const hand = results.multiHandLandmarks[0];
+                
+                // Map MediaPipe (0 to 1) to Three.js (-5 to 5)
+                const x = (hand[8].x - 0.5) * -10;
+                const y = (hand[8].y - 0.5) * -10;
+                material.uniforms.uHandPos.value.set(x, y, 0);
+
+                // Detect Pinch (Index Tip to Thumb Tip)
+                const dist = Math.sqrt(
+                    Math.pow(hand[8].x - hand[4].x, 2) + 
+                    Math.pow(hand[8].y - hand[4].y, 2)
+                );
+
+                // If pinched, expand particles
+                material.uniforms.uExpand.value = dist < 0.05 ? 2.0 : 0.0;
+
+                // Simple logic: If palm is wide open, morph shape
+                if (hand[12].y < hand[9].y && Math.random() > 0.95) {
+                    currentShape = currentShape === 0 ? 1 : 0;
+                }
+            }
+        }
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5 });
+        hands.onResults(onResults);
+
+        const cameraFeed = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        cameraFeed.start();
+        document.getElementById('status').innerText = "AI Active: Show your hand!";
+
+        /** * 4. ANIMATION LOOP 
+         **/
+        function animate() {
+            requestAnimationFrame(animate);
+            material.uniforms.uTime.value += 0.01;
+            
+            // Smoothly interpolate the morph uniform
+            material.uniforms.uMorph.value += (currentShape - material.uniforms.uMorph.value) * 0.05;
+            
+            points.rotation.y += 0.002;
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>

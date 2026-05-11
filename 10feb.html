@@ -1,0 +1,76 @@
+<!-- <!DOCTYPE html>
+<html>
+    <body>
+        <h2>Call by value example in Javascript</h2>
+        <p id="before"></p>
+        <p id="inside"></p>
+        <p id="after"></p>
+        <button onclick="updateMarks()">Update Marks</button>
+        <script>
+            function changemarks(Marks){
+                Marks=95;
+                document.getElementById('inside').innerHTML='Marks inside function ' + Marks;
+            }
+            function updateMarks(Marks){
+                let studentMarks=80;
+                document.getElementById('before').innerHTML='Marks before function call '+ studentMarks;
+                changemarks(studentMarks);
+                document.getElementById('after').innerHTML='Marks after function call '+studentMarks;
+            }
+           
+        </script>
+    </body>
+</html> -->
+
+
+
+<!-- <!DOCTYPE html>
+<html>
+    <head>
+        <title>Theme changer</title>
+        <style>
+            body {
+                text-align: center;
+                font-family: Arial;
+                transition: 0.5s;
+            }
+            button {
+                padding: 10px 15px;
+                margin: 10px;
+                cursor: pointer;
+            }
+        </style>
+    </head>
+    <body>
+        <h2>Dynamic theme change</h2>
+        <button onclick="changeColor()">Change background Color</button>
+        <button onclick="toggleMode()">dark/light mode</button>
+        <script>
+            function getRandomcolor(){
+                let letters='0123456789ABCDEF';
+                let color='#';
+                for(let i=0;i<6;i++){
+                    color+=letters[Math.floor(Math.random()*16)];
+                }
+                return color;
+            }
+                function changeColor(){
+                    document.body.style.backgroundColor=getRandomcolor();
+                }
+                function toggleMode(){
+                    if(document.body.style.backgroundColor==='black'){
+                        document.body.style.backgroundColor==='white';
+                        document.body.style.color==='black';
+                    }else{
+                        document.body.style.backgroundColor==='black';
+                        document.body.style.color==='white';
+                    }
+                }
+            
+        </script>
+    </body>
+</html> -->
+
+
+
+
